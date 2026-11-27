@@ -1,0 +1,846 @@
+<!DOCTYPE html>
+<html lang="tr" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Baskı Tahmini Maliyet Hesaplayıcı</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter & JetBrains Mono -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+    <!-- Three.js & Eklentileri (STLLoader & OrbitControls) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/STLLoader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+    <script>
+        /* ==========================================================================
+           İŞLETME SAHİBİ FİYAT VE MALZEME YAPILANDIRMASI (CONFIG)
+           ==========================================================================
+           Müşterilerinize sunacağınız 1 kg filament fiyatlarını (TL) ve malzeme
+           yoğunluklarını aşağıdaki listeden dilediğiniz gibi güncelleyebilirsiniz.
+           - name: Açılır menüde görünecek filament adı
+           - pricePerKg: 1 Kilogram (1000g) baskı hizmet fiyatı (TL)
+           - density: Filamentin özgül ağırlığı (g/cm³)
+           ========================================================================== */
+        const CONFIG = {
+            currency: "₺",
+            nozzleDiameterMm: 0.4, // Standart 0.4 mm nozül çapı
+            materials: [
+                { id: "pla",  name: "PLA",          pricePerKg: 650,  density: 1.24 },
+                { id: "petg", name: "PETG",         pricePerKg: 750,  density: 1.27 },
+                { id: "abs",  name: "ABS",          pricePerKg: 800,  density: 1.04 },
+                { id: "asa",  name: "ASA",          pricePerKg: 950,  density: 1.07 },
+                { id: "tpu",  name: "TPU (Esnek)",  pricePerKg: 1100, density: 1.21 }
+            ],
+            // 0.20 mm baz (1.00x) alınarak baskı süresine göre katman kalınlığı fiyat çarpanları
+            layerMultipliers: {
+                "0.08": { factor: 1.65, label: "Ultra Detay (+%65)", badge: "+%65 Süre Farkı" },
+                "0.16": { factor: 1.15, label: "Yüksek Detay (+%15)", badge: "+%15 Süre Farkı" },
+                "0.20": { factor: 1.00, label: "Standart (1.00x)", badge: "Standart (Baz)" },
+                "0.32": { factor: 0.80, label: "%20 Ekonomik (0.80x)", badge: "%20 Ekonomik" }
+            }
+        };
+    </script>
+
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    },
+                    colors: {
+                        slate: {
+                            850: '#151e2e',
+                            900: '#0f172a',
+                            950: '#090d16',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body {
+            background-color: #090d16;
+            color: #f8fafc;
+        }
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            background: transparent;
+            cursor: pointer;
+        }
+        input[type="range"]::-webkit-slider-runnable-track {
+            background: #1e293b;
+            height: 0.45rem;
+            border-radius: 999px;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            margin-top: -5px;
+            background-color: #38bdf8;
+            height: 1.15rem;
+            width: 1.15rem;
+            border-radius: 50%;
+            border: 2px solid #0f172a;
+            transition: transform 0.15s ease, background-color 0.15s ease;
+        }
+        input[type="range"]::-webkit-slider-thumb:hover {
+            transform: scale(1.15);
+            background-color: #7dd3fc;
+        }
+        #canvas-container canvas {
+            display: block;
+            width: 100% !important;
+            height: 100% !important;
+            outline: none;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col antialiased selection:bg-sky-500 selection:text-white">
+
+    <!-- Üst Bilgi Çubuğu (Header) -->
+    <header class="border-b border-slate-800/80 bg-slate-900/75 backdrop-blur-md sticky top-0 z-30">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+            <div class="flex items-center gap-3">
+                <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-sky-500/20">
+                    <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/>
+                    </svg>
+                </div>
+                <div>
+                    <h1 class="text-base sm:text-lg font-bold tracking-tight text-white">3D Baskı Tahmini Maliyet Hesaplayıcı</h1>
+                    <p class="text-xs text-slate-400 hidden sm:block">STL dosyanızı yükleyin, tahmini baskı maliyetinizi anında öğrenin</p>
+                </div>
+            </div>
+
+            <div class="flex items-center gap-2">
+                <button id="load-sample-btn" class="text-xs sm:text-sm px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center gap-1.5">
+                    <svg class="w-4 h-4 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 10l-2 1m0 0l-2-1m2 1v2.5M20 7l-2 1m2-1l-2-1m2 1v2.5M14 4l-2-1-2 1M4 7l2-1M4 7l2 1M4 7v2.5M12 21l-2-1m2 1l2-1m-2 1v-2.5M6 18l-2-1v-2.5M18 18l2-1v-2.5"/>
+                    </svg>
+                    <span>Örnek Model Dene</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Bildirim Alanı -->
+    <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+    <!-- Ana İçerik Alanı -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+            <!-- SOL KOLON: STL Yükleme ve 3D Önizleme (7 Sütun) -->
+            <div class="lg:col-span-7 flex flex-col gap-4">
+                
+                <!-- Sürükle-Bırak Yükleme Alanı -->
+                <div id="drop-zone" class="relative group cursor-pointer rounded-2xl border-2 border-dashed border-slate-700 hover:border-sky-500 bg-slate-900/60 hover:bg-slate-900 transition-all p-5 text-center">
+                    <input type="file" id="stl-input" accept=".stl" class="hidden">
+                    <div class="flex flex-col sm:flex-row items-center justify-center gap-4">
+                        <div class="w-12 h-12 rounded-xl bg-slate-800 group-hover:bg-sky-500/10 border border-slate-700 group-hover:border-sky-500/40 flex items-center justify-center transition">
+                            <svg class="w-6 h-6 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
+                            </svg>
+                        </div>
+                        <div class="text-center sm:text-left">
+                            <p class="text-sm font-semibold text-slate-200">
+                                <span class="text-sky-400 underline decoration-sky-400/40 underline-offset-4">STL dosyanızı seçin</span> veya bu alana sürükleyip bırakın
+                            </p>
+                            <p id="file-info-text" class="text-xs text-slate-400 mt-1">Binary ve ASCII .stl formatları desteklenir • Dosyanız sunucuya yüklenmez, tarayıcınızda analiz edilir</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 3D Viewport Kartı -->
+                <div class="relative rounded-2xl bg-slate-900 border border-slate-800 overflow-hidden shadow-xl">
+                    <!-- Üst Bilgi Rozetleri -->
+                    <div class="absolute top-3 left-3 right-3 z-10 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+                        <div class="flex items-center gap-2 bg-slate-950/85 backdrop-blur-md border border-slate-800 px-3 py-1.5 rounded-xl text-xs">
+                            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                            <span id="model-name-badge" class="font-medium text-slate-200 truncate max-w-[200px] sm:max-w-[280px]">Model Bekleniyor...</span>
+                        </div>
+
+                        <div class="flex items-center gap-1.5 pointer-events-auto">
+                            <button id="reset-camera-btn" title="Kamerayı Sıfırla" class="p-2 rounded-xl bg-slate-950/85 hover:bg-slate-800 text-slate-300 border border-slate-800 backdrop-blur-md transition">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+                                </svg>
+                            </button>
+                            <button id="toggle-wireframe-btn" title="Tel Kafes (Wireframe) Görünümü" class="p-2 rounded-xl bg-slate-950/85 hover:bg-slate-800 text-slate-300 border border-slate-800 backdrop-blur-md transition">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Three.js Canvas Alanı -->
+                    <div id="canvas-container" class="w-full h-[340px] sm:h-[440px] bg-gradient-to-b from-slate-900 to-slate-950 relative">
+                        <div id="loader-overlay" class="hidden absolute inset-0 bg-slate-950/75 backdrop-blur-sm z-20 flex flex-col items-center justify-center gap-3">
+                            <div class="w-9 h-9 border-4 border-sky-500/30 border-t-sky-400 rounded-full animate-spin"></div>
+                            <span class="text-xs font-medium text-slate-300">Model geometrisi analiz ediliyor...</span>
+                        </div>
+                    </div>
+
+                    <!-- Alt Boyut ve Katı Hacim Şeridi -->
+                    <div class="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-800 border-t border-slate-800 bg-slate-950/60 text-xs">
+                        <div class="p-3">
+                            <span class="text-slate-400 block">Genişlik (X)</span>
+                            <span id="dim-x" class="font-mono font-semibold text-slate-100 text-sm">0.0 mm</span>
+                        </div>
+                        <div class="p-3">
+                            <span class="text-slate-400 block">Derinlik (Y)</span>
+                            <span id="dim-y" class="font-mono font-semibold text-slate-100 text-sm">0.0 mm</span>
+                        </div>
+                        <div class="p-3">
+                            <span class="text-slate-400 block">Yükseklik (Z)</span>
+                            <span id="dim-z" class="font-mono font-semibold text-slate-100 text-sm">0.0 mm</span>
+                        </div>
+                        <div class="p-3">
+                            <span class="text-slate-400 block">Katı Model Hacmi</span>
+                            <span id="solid-volume" class="font-mono font-semibold text-sky-400 text-sm">0.00 cm³</span>
+                        </div>
+                    </div>
+                </div>
+
+                <p class="text-xs text-slate-500 text-center sm:text-left">
+                    İpucu: Modeli incelemek için fare ile sürükleyerek döndürebilir, tekerlek ile yakınlaştırabilirsiniz.
+                </p>
+            </div>
+
+            <!-- SAĞ KOLON: Müşteri Baskı Seçenekleri ve Maliyet Sonucu (5 Sütun) -->
+            <div class="lg:col-span-5 flex flex-col gap-5">
+
+                <!-- Baskı Ayarları Kartı -->
+                <div class="rounded-2xl bg-slate-900 border border-slate-800 p-5 sm:p-6 shadow-xl space-y-5">
+                    <div class="flex items-center justify-between border-b border-slate-800 pb-3.5">
+                        <h2 class="text-base font-bold text-white flex items-center gap-2">
+                            <svg class="w-5 h-5 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"/>
+                            </svg>
+                            Baskı Özellikleri
+                        </h2>
+                        <span class="text-xs text-slate-400 bg-slate-800 px-2.5 py-1 rounded-lg">Anlık Hesaplama</span>
+                    </div>
+
+                    <!-- 1. Filament Türü Seçimi (Fiyatlar CONFIG üzerinden otomatik doldurulur) -->
+                    <div>
+                        <label for="material-select" class="block text-xs font-medium text-slate-300 mb-1.5">Filament Türü ve Birim Fiyatı</label>
+                        <select id="material-select" class="w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-sky-500 focus:ring-1 focus:ring-sky-500 text-sm font-medium text-white px-3.5 py-3 outline-none transition">
+                            <!-- JavaScript ile CONFIG.materials listesinden doldurulacak -->
+                        </select>
+                    </div>
+
+                    <!-- 2. Katman Kalınlığı Seçimi (0.08, 0.16, 0.20, 0.32 mm) -->
+                    <div>
+                        <div class="flex items-center justify-between mb-2">
+                            <label class="text-xs font-medium text-slate-300">Katman Kalınlığı (Süre Etkisi)</label>
+                            <span id="layer-desc" class="text-xs text-sky-400 font-medium">Standart (1.00x)</span>
+                        </div>
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2" id="layer-height-group">
+                            <button type="button" data-layer="0.08" class="layer-btn py-2.5 px-2 rounded-xl border border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500 text-center transition">
+                                <span class="block font-mono text-xs font-bold">0.08 mm</span>
+                                <span class="layer-sub block text-[10px] text-amber-400/90 font-medium mt-0.5">+%65 Süre Farkı</span>
+                            </button>
+                            <button type="button" data-layer="0.16" class="layer-btn py-2.5 px-2 rounded-xl border border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500 text-center transition">
+                                <span class="block font-mono text-xs font-bold">0.16 mm</span>
+                                <span class="layer-sub block text-[10px] text-slate-400 mt-0.5">+%15 Süre Farkı</span>
+                            </button>
+                            <button type="button" data-layer="0.20" class="layer-btn active py-2.5 px-2 rounded-xl border border-sky-500 bg-sky-500/15 text-sky-300 text-center transition">
+                                <span class="block font-mono text-xs font-bold">0.20 mm</span>
+                                <span class="layer-sub block text-[10px] text-sky-300/80 mt-0.5">Standart (Baz)</span>
+                            </button>
+                            <button type="button" data-layer="0.32" data-eco="true" class="layer-btn relative py-2.5 px-2 rounded-xl border border-emerald-500/45 bg-emerald-950/25 text-emerald-200 hover:border-emerald-400 text-center transition">
+                                <span class="absolute -top-2 right-1.5 bg-emerald-500 text-slate-950 text-[9px] font-extrabold px-1.5 py-0.2 rounded-full uppercase tracking-tight shadow">En Cazip</span>
+                                <span class="block font-mono text-xs font-bold">0.32 mm</span>
+                                <span class="layer-sub block text-[10px] text-emerald-400 font-semibold mt-0.5">%20 Ekonomik</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 3. Duvar Sayısı Seçimi (2, 3, 4) ve Adet (Miktar) -->
+                    <div class="grid grid-cols-1 sm:grid-cols-12 gap-4">
+                        <div class="sm:col-span-7">
+                            <label class="block text-xs font-medium text-slate-300 mb-2">Duvar Sayısı</label>
+                            <div class="grid grid-cols-3 gap-2" id="wall-count-group">
+                                <button type="button" data-walls="2" class="wall-btn py-2 px-2 rounded-xl border border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500 font-mono text-xs font-semibold transition">
+                                    2 Duvar
+                                </button>
+                                <button type="button" data-walls="3" class="wall-btn active py-2 px-2 rounded-xl border border-sky-500 bg-sky-500/15 text-sky-300 font-mono text-xs font-semibold transition">
+                                    3 Duvar
+                                </button>
+                                <button type="button" data-walls="4" class="wall-btn py-2 px-2 rounded-xl border border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500 font-mono text-xs font-semibold transition">
+                                    4 Duvar
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="sm:col-span-5">
+                            <label for="quantity-input" class="block text-xs font-medium text-slate-300 mb-2">Baskı Adedi</label>
+                            <div class="flex items-center rounded-xl bg-slate-950 border border-slate-700 overflow-hidden">
+                                <button type="button" id="qty-minus" class="px-3 py-2 text-slate-400 hover:text-white hover:bg-slate-800 font-bold transition">−</button>
+                                <input type="number" id="quantity-input" value="1" min="1" max="1000" class="w-full bg-transparent text-center font-mono text-sm font-semibold text-white outline-none">
+                                <button type="button" id="qty-plus" class="px-3 py-2 text-slate-400 hover:text-white hover:bg-slate-800 font-bold transition">+</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 4. Doluluk Oranı (Infill %) -->
+                    <div>
+                        <div class="flex items-center justify-between mb-1.5">
+                            <label for="infill-slider" class="text-xs font-medium text-slate-300">İç Doluluk Oranı (Infill)</label>
+                            <span id="infill-value" class="font-mono text-xs font-bold text-sky-400 bg-sky-500/10 border border-sky-500/20 px-2.5 py-0.5 rounded-md">%20</span>
+                        </div>
+                        <input type="range" id="infill-slider" min="0" max="100" step="5" value="20" class="w-full">
+                        <div class="flex justify-between text-[10px] text-slate-500 font-mono mt-1">
+                            <span>%0 (Boş)</span>
+                            <span>%20</span>
+                            <span>%50</span>
+                            <span>%100 (Tam Dolu)</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Müşteri Maliyet Özeti Kartı -->
+                <div class="rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-sky-950/40 border border-sky-500/35 p-5 sm:p-6 shadow-xl">
+                    <div class="flex items-center justify-between mb-4">
+                        <span class="text-xs font-semibold uppercase tracking-wider text-sky-400">Tahmini Baskı Özeti</span>
+                        <span id="unit-price-badge" class="text-[11px] font-mono text-slate-300 bg-slate-950/85 border border-slate-800 px-2.5 py-0.5 rounded-full">
+                            Birim: 0.00 ₺
+                        </span>
+                    </div>
+
+                    <!-- Temel Teknik Özet -->
+                    <div class="grid grid-cols-3 gap-2.5 mb-3.5">
+                        <div class="bg-slate-950/75 border border-slate-800/90 rounded-xl p-3">
+                            <span class="text-[11px] text-slate-400 block">Tahmini Ağırlık</span>
+                            <span id="filament-weight" class="font-mono font-bold text-sm sm:text-base text-emerald-400 mt-0.5 block">0.0 g</span>
+                        </div>
+                        <div class="bg-slate-950/75 border border-slate-800/90 rounded-xl p-3">
+                            <span class="text-[11px] text-slate-400 block">Harcanan Hacim</span>
+                            <span id="used-volume" class="font-mono font-bold text-sm sm:text-base text-slate-100 mt-0.5 block">0.00 cm³</span>
+                        </div>
+                        <div class="bg-slate-950/75 border border-slate-800/90 rounded-xl p-3">
+                            <span class="text-[11px] text-slate-400 block">Boyut (X×Y×Z)</span>
+                            <span id="compact-dims" class="font-mono font-semibold text-xs text-slate-200 mt-1 block truncate">0×0×0 mm</span>
+                        </div>
+                    </div>
+
+                    <!-- Katman Kalınlığı Fiyat Etkisi Satırı -->
+                    <div class="flex items-center justify-between bg-slate-950/65 border border-slate-800/80 rounded-xl px-3.5 py-2 mb-4 text-xs">
+                        <span class="text-slate-400">Katman Kalınlığı Etkisi</span>
+                        <span id="layer-impact-badge" class="font-mono font-semibold text-sky-400">Standart (1.00x)</span>
+                    </div>
+
+                    <!-- Büyük Toplam Tutar -->
+                    <div class="flex items-center justify-between pt-4 border-t border-slate-800/80">
+                        <div>
+                            <span class="text-sm font-medium text-slate-300 block">Tahmini Toplam Tutar</span>
+                            <span id="qty-summary-text" class="text-xs text-slate-400">1 adet baskı için</span>
+                        </div>
+                        <div class="text-right">
+                            <span id="total-cost" class="font-mono text-3xl sm:text-4xl font-extrabold text-white tracking-tight">0.00 ₺</span>
+                        </div>
+                    </div>
+
+                    <!-- Bilgilendirme Notu -->
+                    <div class="mt-4 pt-3 border-t border-slate-800/60 flex items-start gap-2 text-[11px] text-slate-400 leading-relaxed">
+                        <svg class="w-4 h-4 text-amber-400 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                        </svg>
+                        <span>Hesaplanan tutar yalnızca bilgilendirme amaçlıdır, üretim sırasında eklenecek destekler ya da değişecek ayarlar yüzünden maliyet daha fazla ya da daha az olabilir</span>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </main>
+
+    <script>
+        /**
+         * Müşteri Odaklı 3D Baskı Tahmini Maliyet Hesaplayıcı
+         * Signed Triangle Volume ile net katı hacmi hesaplar; yüzey alanı, duvar sayısı,
+         * katman kalınlığı ve doluluk oranına göre gerçekçi filament ağırlığı ve maliyetini çıkarır.
+         */
+
+        // Uygulama Durumu
+        const state = {
+            solidVolumeCm3: 0,
+            surfaceAreaCm2: 0,
+            boundingBox: { x: 0, y: 0, z: 0 },
+            layerHeight: 0.20,      // 0.08, 0.16, 0.20, 0.32
+            wallCount: 3,           // 2, 3, 4
+            infillPercent: 20,      // 0 - 100
+            quantity: 1,            // Adet
+            selectedMaterial: CONFIG.materials[0],
+            isWireframe: false
+        };
+
+        let scene, camera, renderer, controls, currentMesh, gridHelper;
+
+        // DOM Eleman Referansları
+        const canvasContainer = document.getElementById('canvas-container');
+        const dropZone = document.getElementById('drop-zone');
+        const fileInput = document.getElementById('stl-input');
+        const loaderOverlay = document.getElementById('loader-overlay');
+
+        // Bildirim (Toast) Gösterici
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            if (!container) return;
+
+            const toast = document.createElement('div');
+            const colorClasses = type === 'error'
+                ? 'bg-rose-950/90 border-rose-500/50 text-rose-200'
+                : 'bg-slate-900/95 border-sky-500/40 text-slate-100';
+
+            toast.className = `pointer-events-auto px-4 py-3 rounded-xl border backdrop-blur-md shadow-xl text-xs font-medium transition-all duration-300 ${colorClasses}`;
+            toast.textContent = message;
+            container.appendChild(toast);
+
+            setTimeout(() => {
+                toast.classList.add('opacity-0', 'translate-y-2');
+                setTimeout(() => toast.remove(), 300);
+            }, 3500);
+        }
+
+        // CONFIG içindeki filamentleri açılır menüye yükle (1 kg fiyatı 1000'e bölünerek gram fiyatı gösterilir)
+        function populateMaterialsDropdown() {
+            const select = document.getElementById('material-select');
+            select.innerHTML = '';
+
+            CONFIG.materials.forEach((mat, index) => {
+                const option = document.createElement('option');
+                const pricePerGram = (mat.pricePerKg / 1000).toFixed(2);
+                option.value = mat.id;
+                option.textContent = `${mat.name} — ${pricePerGram} TL / gr`;
+                if (index === 0) option.selected = true;
+                select.appendChild(option);
+            });
+
+            state.selectedMaterial = CONFIG.materials[0];
+        }
+
+        // 1. Three.js Sahnesini Başlat
+        function initThreeJS() {
+            const width = canvasContainer.clientWidth;
+            const height = canvasContainer.clientHeight;
+
+            scene = new THREE.Scene();
+
+            camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 10000);
+            camera.position.set(120, 100, 140);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(width, height);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            canvasContainer.appendChild(renderer.domElement);
+
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.06;
+            controls.minDistance = 5;
+            controls.maxDistance = 3000;
+
+            // Işıklandırma
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.58);
+            scene.add(ambientLight);
+
+            const dirLight1 = new THREE.DirectionalLight(0xffffff, 0.85);
+            dirLight1.position.set(100, 200, 150);
+            scene.add(dirLight1);
+
+            const dirLight2 = new THREE.DirectionalLight(0x38bdf8, 0.45);
+            dirLight2.position.set(-150, 80, -100);
+            scene.add(dirLight2);
+
+            const bottomLight = new THREE.DirectionalLight(0x6366f1, 0.25);
+            bottomLight.position.set(0, -100, 0);
+            scene.add(bottomLight);
+
+            // Baskı Tablası Izgarası
+            gridHelper = new THREE.GridHelper(220, 22, 0x334155, 0x1e293b);
+            scene.add(gridHelper);
+
+            window.addEventListener('resize', onWindowResize);
+            animate();
+        }
+
+        function onWindowResize() {
+            if (!canvasContainer || !renderer || !camera) return;
+            const width = canvasContainer.clientWidth;
+            const height = canvasContainer.clientHeight;
+            camera.aspect = width / height;
+            camera.updateProjectionMatrix();
+            renderer.setSize(width, height);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (controls) controls.update();
+            if (renderer && scene && camera) renderer.render(scene, camera);
+        }
+
+        // 2. Geometri Hacmi ve Yüzey Alanı Hesaplama
+        function analyzeGeometry(geometry) {
+            const pos = geometry.attributes.position;
+            const pA = new THREE.Vector3();
+            const pB = new THREE.Vector3();
+            const pC = new THREE.Vector3();
+            const cross = new THREE.Vector3();
+            const ab = new THREE.Vector3();
+            const ac = new THREE.Vector3();
+
+            let totalVolumeMm3 = 0;
+            let totalAreaMm2 = 0;
+
+            const index = geometry.index;
+            const triangleCount = index ? index.count / 3 : pos.count / 3;
+
+            for (let i = 0; i < triangleCount; i++) {
+                if (index) {
+                    pA.fromBufferAttribute(pos, index.getX(i * 3));
+                    pB.fromBufferAttribute(pos, index.getX(i * 3 + 1));
+                    pC.fromBufferAttribute(pos, index.getX(i * 3 + 2));
+                } else {
+                    pA.fromBufferAttribute(pos, i * 3);
+                    pB.fromBufferAttribute(pos, i * 3 + 1);
+                    pC.fromBufferAttribute(pos, i * 3 + 2);
+                }
+
+                // Signed Triangle Volume: (pA · (pB × pC)) / 6
+                cross.crossVectors(pB, pC);
+                totalVolumeMm3 += pA.dot(cross) / 6.0;
+
+                // Üçgen Yüzey Alanı: 0.5 * |(pB - pA) × (pC - pA)|
+                ab.subVectors(pB, pA);
+                ac.subVectors(pC, pA);
+                cross.crossVectors(ab, ac);
+                totalAreaMm2 += 0.5 * cross.length();
+            }
+
+            state.solidVolumeCm3 = Math.abs(totalVolumeMm3) / 1000.0;
+            state.surfaceAreaCm2 = totalAreaMm2 / 100.0;
+
+            geometry.computeBoundingBox();
+            const box = geometry.boundingBox;
+            state.boundingBox = {
+                x: box.max.x - box.min.x,
+                y: box.max.y - box.min.y,
+                z: box.max.z - box.min.z
+            };
+        }
+
+        // 3. Modeli Sahneye Yerleştir ve Tablaya Oturt
+        function displayGeometry(geometry, fileName) {
+            if (currentMesh) {
+                scene.remove(currentMesh);
+                currentMesh.geometry.dispose();
+                currentMesh.material.dispose();
+            }
+
+            geometry.computeVertexNormals();
+            analyzeGeometry(geometry);
+
+            geometry.computeBoundingBox();
+            const box = geometry.boundingBox;
+            const centerX = (box.max.x + box.min.x) / 2;
+            const centerZ = (box.max.z + box.min.z) / 2;
+            const minY = box.min.y;
+
+            // Modeli X/Z merkezine ve Y=0 (baskı tablası) üzerine yerleştir
+            geometry.translate(-centerX, -minY, -centerZ);
+
+            const material = new THREE.MeshStandardMaterial({
+                color: 0x0ea5e9,
+                roughness: 0.35,
+                metalness: 0.15,
+                wireframe: state.isWireframe
+            });
+
+            currentMesh = new THREE.Mesh(geometry, material);
+            scene.add(currentMesh);
+
+            const maxDim = Math.max(state.boundingBox.x, state.boundingBox.y, state.boundingBox.z, 50);
+            if (gridHelper) scene.remove(gridHelper);
+            const gridSize = Math.max(220, Math.ceil(maxDim * 1.8 / 20) * 20);
+            gridHelper = new THREE.GridHelper(gridSize, 22, 0x334155, 0x1e293b);
+            scene.add(gridHelper);
+
+            fitCameraToModel();
+            updateModelMetricsUI(fileName);
+            calculateCost();
+        }
+
+        function fitCameraToModel() {
+            if (!currentMesh) return;
+            const maxDim = Math.max(state.boundingBox.x, state.boundingBox.y, state.boundingBox.z, 20);
+            const dist = maxDim * 1.85;
+            camera.position.set(dist * 0.85, dist * 0.7, dist * 0.95);
+            controls.target.set(0, state.boundingBox.y * 0.4, 0);
+            controls.update();
+        }
+
+        // 4. STL Dosyası Okuma
+        function handleSTLFile(file) {
+            if (!file) return;
+            if (!file.name.toLowerCase().endsWith('.stl')) {
+                showToast('Lütfen geçerli bir .stl dosyası seçin.', 'error');
+                return;
+            }
+
+            loaderOverlay.classList.remove('hidden');
+
+            const reader = new FileReader();
+            reader.onload = function (event) {
+                try {
+                    const loader = new THREE.STLLoader();
+                    const geometry = loader.parse(event.target.result);
+                    displayGeometry(geometry, file.name);
+                    showToast(`"${file.name}" başarıyla yüklendi.`);
+                } catch (err) {
+                    console.error(err);
+                    showToast('STL dosyası okunurken bir hata oluştu.', 'error');
+                } finally {
+                    loaderOverlay.classList.add('hidden');
+                }
+            };
+            reader.onerror = function () {
+                loaderOverlay.classList.add('hidden');
+                showToast('Dosya okuma hatası!', 'error');
+            };
+            reader.readAsArrayBuffer(file);
+        }
+
+        // 5. Saf Filament Bazlı Maliyet ve Ağırlık Hesaplama
+        function calculateCost() {
+            if (state.solidVolumeCm3 <= 0) return;
+
+            const V_total = state.solidVolumeCm3;
+            const A_surface = state.surfaceAreaCm2;
+
+            // Yan duvar kalınlığı (Duvar sayısı × Nozül çapı) -> cm
+            const wallThicknessCm = (state.wallCount * CONFIG.nozzleDiameterMm) / 10.0;
+
+            // Katman kalınlığına göre üst/alt kapak katman sayısı (hedef ~0.8mm - 1.0mm kapak kalınlığı)
+            const topBottomLayers = state.layerHeight <= 0.08 ? 10 :
+                                    state.layerHeight <= 0.16 ? 6 :
+                                    state.layerHeight <= 0.20 ? 5 : 3;
+            const topBottomThicknessCm = (topBottomLayers * state.layerHeight) / 10.0;
+
+            // Ortalama dış kabuk kalınlığı (cm)
+            const avgShellThicknessCm = (wallThicknessCm * 0.7) + (topBottomThicknessCm * 0.3);
+
+            // Kabuk hacmi (Yüzey alanı × Kabuk kalınlığı)
+            let V_shell = Math.min(V_total, A_surface * avgShellThicknessCm);
+            if (V_shell > V_total * 0.92) {
+                V_shell = V_total;
+            }
+
+            // İç hacim ve doluluk oranı hesabı
+            const V_interior = Math.max(0, V_total - V_shell);
+            const infillRatio = state.infillPercent / 100.0;
+
+            // Katman kalınlığı ekstrüzyon faktörü (0.20 mm referans)
+            const layerFactor = state.layerHeight === 0.08 ? 1.045 :
+                                state.layerHeight === 0.16 ? 1.015 :
+                                state.layerHeight === 0.20 ? 1.000 : 0.980;
+
+            // 1 Adet için harcanan net filament hacmi (cm³)
+            const unitVolumeCm3 = (V_shell + (V_interior * infillRatio)) * layerFactor;
+
+            // 1 Adet için ağırlık (gram) ve baz malzeme maliyeti (TL)
+            const unitWeightGrams = unitVolumeCm3 * state.selectedMaterial.density;
+            const baseMaterialCost = (unitWeightGrams / 1000.0) * state.selectedMaterial.pricePerKg;
+
+            // Katman kalınlığı süre/maliyet çarpanı (0.20 mm = 1.00x baz)
+            const layerKey = state.layerHeight.toFixed(2);
+            const layerConfig = CONFIG.layerMultipliers[layerKey] || { factor: 1.0, label: "Standart (1.00x)" };
+            const unitCost = baseMaterialCost * layerConfig.factor;
+
+            // Toplam Adet (Miktar) Çarpanı
+            const totalVolumeCm3 = unitVolumeCm3 * state.quantity;
+            const totalWeightGrams = unitWeightGrams * state.quantity;
+            const totalCost = unitCost * state.quantity;
+
+            // Arayüzü Güncelle
+            document.getElementById('unit-price-badge').textContent = `Birim: ${unitCost.toFixed(2)} ${CONFIG.currency}`;
+            document.getElementById('filament-weight').textContent = `${totalWeightGrams.toFixed(1)} g`;
+            document.getElementById('used-volume').textContent = `${totalVolumeCm3.toFixed(2)} cm³`;
+            document.getElementById('qty-summary-text').textContent = `${state.quantity} adet baskı için toplam`;
+            document.getElementById('total-cost').textContent = `${totalCost.toFixed(2)} ${CONFIG.currency}`;
+
+            const impactBadge = document.getElementById('layer-impact-badge');
+            impactBadge.textContent = layerConfig.label;
+            impactBadge.className = layerKey === "0.32"
+                ? "font-mono font-semibold text-emerald-400"
+                : layerKey === "0.20"
+                    ? "font-mono font-semibold text-sky-400"
+                    : "font-mono font-semibold text-amber-400";
+        }
+
+        function updateModelMetricsUI(fileName) {
+            const x = state.boundingBox.x.toFixed(1);
+            const y = state.boundingBox.z.toFixed(1);
+            const z = state.boundingBox.y.toFixed(1);
+
+            document.getElementById('model-name-badge').textContent = fileName;
+            document.getElementById('file-info-text').textContent = `Yüklü Dosya: ${fileName}`;
+            document.getElementById('dim-x').textContent = `${x} mm`;
+            document.getElementById('dim-y').textContent = `${y} mm`;
+            document.getElementById('dim-z').textContent = `${z} mm`;
+            document.getElementById('solid-volume').textContent = `${state.solidVolumeCm3.toFixed(2)} cm³`;
+            document.getElementById('compact-dims').textContent = `${Math.round(x)}×${Math.round(y)}×${Math.round(z)} mm`;
+        }
+
+        // Örnek Test Modeli
+        function loadSampleModel() {
+            const geometry = new THREE.TorusKnotGeometry(18, 5.5, 120, 24);
+            displayGeometry(geometry, 'Ornek_Mekanik_Parca.stl');
+            showToast('Örnek 3D model yüklendi. Seçenekleri değiştirerek fiyatı test edebilirsiniz.');
+        }
+
+        // 6. Olay Dinleyicileri
+        function setupEventListeners() {
+            // Dosya Yükleme
+            dropZone.addEventListener('click', () => fileInput.click());
+
+            fileInput.addEventListener('change', (e) => {
+                if (e.target.files.length > 0) handleSTLFile(e.target.files[0]);
+            });
+
+            dropZone.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                dropZone.classList.add('border-sky-500', 'bg-slate-800/80');
+            });
+
+            dropZone.addEventListener('dragleave', () => {
+                dropZone.classList.remove('border-sky-500', 'bg-slate-800/80');
+            });
+
+            dropZone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                dropZone.classList.remove('border-sky-500', 'bg-slate-800/80');
+                if (e.dataTransfer.files.length > 0) handleSTLFile(e.dataTransfer.files[0]);
+            });
+
+            document.getElementById('load-sample-btn').addEventListener('click', loadSampleModel);
+
+            // Kamera Sıfırlama & Wireframe
+            document.getElementById('reset-camera-btn').addEventListener('click', fitCameraToModel);
+            document.getElementById('toggle-wireframe-btn').addEventListener('click', (e) => {
+                state.isWireframe = !state.isWireframe;
+                if (currentMesh) currentMesh.material.wireframe = state.isWireframe;
+                e.currentTarget.classList.toggle('text-sky-400', state.isWireframe);
+                e.currentTarget.classList.toggle('border-sky-500/50', state.isWireframe);
+            });
+
+            // Filament Seçimi
+            document.getElementById('material-select').addEventListener('change', (e) => {
+                const found = CONFIG.materials.find(m => m.id === e.target.value);
+                if (found) {
+                    state.selectedMaterial = found;
+                    calculateCost();
+                }
+            });
+
+            // Katman Kalınlığı Butonları (0.08, 0.16, 0.20, 0.32)
+            const layerButtons = document.querySelectorAll('.layer-btn');
+            layerButtons.forEach(btn => {
+                btn.addEventListener('click', () => {
+                    layerButtons.forEach(b => {
+                        const isEcoBtn = b.dataset.eco === "true";
+                        b.classList.remove('active', 'border-sky-500', 'bg-sky-500/15', 'text-sky-300', 'border-emerald-400', 'bg-emerald-500/20', 'text-emerald-200', 'ring-1', 'ring-emerald-400/50');
+                        if (isEcoBtn) {
+                            b.classList.add('border-emerald-500/45', 'bg-emerald-950/25', 'text-emerald-200');
+                        } else {
+                            b.classList.add('border-slate-700', 'bg-slate-950', 'text-slate-300');
+                        }
+                    });
+
+                    const isEco = btn.dataset.eco === "true";
+                    if (isEco) {
+                        btn.classList.remove('border-emerald-500/45', 'bg-emerald-950/25');
+                        btn.classList.add('active', 'border-emerald-400', 'bg-emerald-500/20', 'text-emerald-200', 'ring-1', 'ring-emerald-400/50');
+                    } else {
+                        btn.classList.remove('border-slate-700', 'bg-slate-950', 'text-slate-300');
+                        btn.classList.add('active', 'border-sky-500', 'bg-sky-500/15', 'text-sky-300');
+                    }
+
+                    state.layerHeight = parseFloat(btn.dataset.layer);
+                    const layerKey = state.layerHeight.toFixed(2);
+                    const layerConfig = CONFIG.layerMultipliers[layerKey];
+                    const descEl = document.getElementById('layer-desc');
+                    descEl.textContent = layerConfig ? layerConfig.label : '';
+                    descEl.className = isEco
+                        ? 'text-xs text-emerald-400 font-semibold'
+                        : layerKey === '0.20'
+                            ? 'text-xs text-sky-400 font-medium'
+                            : 'text-xs text-amber-400 font-medium';
+                    calculateCost();
+                });
+            });
+
+            // Duvar Sayısı Butonları (2, 3, 4)
+            const wallButtons = document.querySelectorAll('.wall-btn');
+            wallButtons.forEach(btn => {
+                btn.addEventListener('click', () => {
+                    wallButtons.forEach(b => {
+                        b.classList.remove('active', 'border-sky-500', 'bg-sky-500/15', 'text-sky-300');
+                        b.classList.add('border-slate-700', 'bg-slate-950', 'text-slate-300');
+                    });
+                    btn.classList.remove('border-slate-700', 'bg-slate-950', 'text-slate-300');
+                    btn.classList.add('active', 'border-sky-500', 'bg-sky-500/15', 'text-sky-300');
+
+                    state.wallCount = parseInt(btn.dataset.walls, 10);
+                    calculateCost();
+                });
+            });
+
+            // Adet (Miktar) Kontrolleri
+            const qtyInput = document.getElementById('quantity-input');
+            document.getElementById('qty-minus').addEventListener('click', () => {
+                const val = Math.max(1, (parseInt(qtyInput.value, 10) || 1) - 1);
+                qtyInput.value = val;
+                state.quantity = val;
+                calculateCost();
+            });
+            document.getElementById('qty-plus').addEventListener('click', () => {
+                const val = Math.min(1000, (parseInt(qtyInput.value, 10) || 1) + 1);
+                qtyInput.value = val;
+                state.quantity = val;
+                calculateCost();
+            });
+            qtyInput.addEventListener('input', () => {
+                const val = Math.max(1, Math.min(1000, parseInt(qtyInput.value, 10) || 1));
+                state.quantity = val;
+                calculateCost();
+            });
+
+            // Doluluk Oranı Slider
+            const infillSlider = document.getElementById('infill-slider');
+            const infillValue = document.getElementById('infill-value');
+            infillSlider.addEventListener('input', (e) => {
+                state.infillPercent = parseInt(e.target.value, 10);
+                infillValue.textContent = `%${state.infillPercent}`;
+                calculateCost();
+            });
+        }
+
+        // Başlat
+        window.addEventListener('DOMContentLoaded', () => {
+            populateMaterialsDropdown();
+            initThreeJS();
+            setupEventListeners();
+            loadSampleModel();
+        });
+    </script>
+</body>
+</html>
